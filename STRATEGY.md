@@ -172,14 +172,17 @@ target (item 3 below); the residue, commands and MCP calls with no file target, 
 3. ~~**The policy is resolved from the session's working directory.**~~ **Closed
    2026-08-16 for actions with a file target**, which is where it mattered: the
    governing policy is now the nearest one above the file, and spec §7.2 defines
-   the resolution order that 0.3 had left silent. **Still open, and now
-   disclosed rather than latent:** shell commands and MCP calls carry no target
-   path, so they are still classified against the session-root policy — a
-   subproject cannot declare a command hot for itself. Also still true, and
-   unrelated to enforcement: the audit log lands at the session root, and
-   `session-start` §1 still teaches that a missing policy injection means the
-   hook isn't running, which sends the reader to the wrong cause when it is
-   simply looking elsewhere. Both are small and neither is in the brake.
+   the resolution order that 0.3 had left silent. ~~**Residue: shell commands
+   and MCP calls carried no target path, so they classified against the
+   session-root policy alone — a subproject could not declare a command hot for
+   itself.**~~ **Closed 2026-08-18.** They now resolve the same way, using the
+   session's live cwd as the target directory — `enforce-policy.cjs` reads it
+   off `input.cwd`, which Claude Code updates on `cd` (it fires `CwdChanged`),
+   and spec §7.2 states the two limits this doesn't cover: a `cd` inside the
+   *same* compound command is invisible (the hook sees the previous call's
+   cwd), and an MCP call's cwd is a proxy, not a real target. Test bank: 44 →
+   52, all new cases exercise cwd-based resolution for commands and MCP against
+   the same nested-project fixture the path cases already used.
 
 **Two documentation mismatches, smaller:**
 
@@ -196,14 +199,20 @@ shape of story as the 0.6 bypass, told a second time — the call was made
 deliberately rather than by default. No post, no bug-history content for this
 release.
 
-**First thing a next session should do:** the residue of gap 3, the only piece
-of the enforcement layer still open. Shell commands and MCP calls carry no file
-target, so they classify against the session-root policy — a subproject cannot
-declare a command hot for itself. Two smaller queues ride along, neither in the
-brake: the audit log lands at the session root regardless of which policy
-governed the action, and `session-start` §1 still teaches that a missing policy
-injection means the hook isn't running, when it can simply be looking
-elsewhere.
+**The enforcement layer's known gaps from the 2026-08-15 run are now all
+closed or disclosed — 2026-08-18.** Gap 3's residue (above) was the last piece
+of policy resolution still open. The two smaller queues that rode along with
+it are closed too: the audit log now writes under the governing policy's
+directory (nearest resolved layer, or the session root when none is nearer),
+not always the session root; and `session-start` §1 no longer equates a
+missing policy injection with the hook not running — it now says to check for
+the two-line nudge first, since the injection hook only ever reads the
+session root and a present nudge means it ran fine.
+
+**First thing a next session should do:** nothing in the brake. The enforcement
+layer has no open item from the 2026-08-15 verification run. Move to
+distribution (item 1 below) — it has been the binding constraint since
+2026-08-14 and nothing done since then has touched it.
 
 **Then, in rough order of leverage:**
 

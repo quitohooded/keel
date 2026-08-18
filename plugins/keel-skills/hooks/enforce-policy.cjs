@@ -37,6 +37,16 @@
  * Flat lists only, so the parser stays dependency-free. See SPEC §7 and the
  * template at templates/AGENT_POLICY.template.md.
  *
+ * POLICY RESOLUTION (SPEC §7.2). A file-writing tool resolves the nearest
+ * AGENT_POLICY.md above its target, falling back to the session root. A
+ * command or MCP call has no file target, so it resolves the same way using
+ * the session's live cwd as the target directory — Claude Code tracks `cd`
+ * (CwdChanged), so a session that has navigated into a subproject gets that
+ * subproject's own policy read instead of only the session root's. Residual
+ * gap: a `cd` inside the same compound command is invisible (the hook sees
+ * the previous call's cwd), and an MCP call's cwd is a proxy, not a real
+ * target — most MCP tools have no filesystem locality of their own.
+ *
  * Headless (KEEL_NONINTERACTIVE=1 or CI): `ask` cannot be answered, so a hot
  * action degrades to `deny`.
  */
@@ -113,6 +123,15 @@ const MODES_WITHOUT_PROMPT = new Set(["bypasspermissions", "dontask"]);
 // Refined per call in main(), once the input is parsed.
 let CHANNEL_CLOSED = HEADLESS_ENV;
 let HOT_VERDICT = CHANNEL_CLOSED ? "deny" : "ask";
+// Raw `permission_mode` string as received, for the audit trail. The hook is
+// a fresh process per call with no memory of the last one — the only way the
+// same action can be denied and later allowed is if something in its input
+// (this field, CI/KEEL_NONINTERACTIVE, or the policy file on disk) actually
+// changed between the two calls. Recorded so that if it happens again,
+// audit.jsonl says which. (2026-08-17: a hot Edit was denied, then allowed
+// 30 minutes later with no policy change identified — the cause was never
+// found because this field wasn't logged.)
+let RAW_MODE = "";
 
 main();
 
@@ -135,7 +154,8 @@ function main() {
   // `permission_mode` is treated as open: an older or different harness that
   // does not send the field should keep getting `ask`, not have every hot
   // action hard-denied by a hook that guessed.
-  const mode = String(input.permission_mode || "").toLowerCase();
+  RAW_MODE = String(input.permission_mode || "");
+  const mode = RAW_MODE.toLowerCase();
   CHANNEL_CLOSED = HEADLESS_ENV || MODES_WITHOUT_PROMPT.has(mode);
   HOT_VERDICT = CHANNEL_CLOSED ? "deny" : "ask";
 
@@ -145,16 +165,22 @@ function main() {
   }
 
   const policy = loadPolicy(projectDir);
+  // Live session cwd — tracks `cd` (Claude Code fires CwdChanged when it
+  // changes), so a session that has navigated into a subproject reports that
+  // subproject's directory here, not the directory it opened in. Commands and
+  // MCP calls carry no file target of their own (SPEC §7.2); this is what
+  // stands in for one.
+  const cwd = input.cwd || projectDir;
 
   try {
     if (toolName === "Bash") {
-      return classifyCommand(String(toolInput.command || ""), policy, projectDir);
+      return classifyCommand(String(toolInput.command || ""), policy, projectDir, cwd);
     }
     if (FILE_WRITE_TOOLS.has(toolName)) {
       return classifyPath(String(toolInput.file_path || toolInput.notebook_path || ""), policy, projectDir, toolName);
     }
     if (toolName.startsWith("mcp__")) {
-      return classifyMcp(toolName, policy, projectDir);
+      return classifyMcp(toolName, policy, projectDir, cwd);
     }
   } catch (e) {
     // Any internal error: fail open, but record it loudly.
@@ -168,30 +194,46 @@ function main() {
 
 // --- Classifiers -------------------------------------------------------------
 
-function classifyCommand(command, policy, projectDir) {
-  const hot = [...DEFAULT_HOT_COMMANDS, ...policy.hot_commands];
-  const covered = [];
+function classifyCommand(command, policy, projectDir, cwd) {
+  // A command carries no file target, but the live cwd is itself a directory —
+  // resolve the governing policy from it exactly as classifyPath resolves one
+  // from a file's parent (SPEC §7.2). Residual gap: a `cd` performed inside
+  // THIS SAME command (`cd sub && npm run build`) is invisible, because the
+  // hook sees cwd as of the *previous* call, not the directory this command is
+  // about to change into mid-execution.
+  const layers = buildLayers(path.resolve(projectDir, cwd || projectDir), projectDir, policy);
+  const auditDir = layers[0].dir;
+  let covered = null;
 
   // Each chained command is judged on its own. Within a segment a standing
   // approval still wins over a hot pattern — that is the documented pressure
   // valve (e.g. allowing `git commit`) — but it cannot vouch for its neighbours.
+  // Layers are checked nearest-first per segment: a nearer policy's own hot
+  // declaration is authoritative before falling back to the session root
+  // (§7.2 rules 2-4), and a nearer standing allowance can clear a pattern the
+  // broader policy would still catch.
   for (const seg of segments(command)) {
-    const allow = policy.standing_allow_commands.find((a) => seg.includes(a.toLowerCase()));
-    if (allow) { covered.push(allow); continue; }
+    for (const layer of layers) {
+      const tag = layer.scope === "session" ? "" : " [" + layer.scope + "]";
 
-    const pat = hot.find((p) => seg.includes(p.toLowerCase()));
-    if (pat) {
-      audit(projectDir, { tool: "Bash", input: digest(command), verdict: HOT_VERDICT, rule: "hot_command:" + pat });
-      return decide(HOT_VERDICT, reasonHot("command matches hot pattern `" + pat + "`"));
+      const allow = layer.policy.standing_allow_commands.find((a) => seg.includes(a.toLowerCase()));
+      if (allow) { if (!covered) covered = { allow, tag }; break; }
+
+      const hot = [...DEFAULT_HOT_COMMANDS, ...layer.policy.hot_commands];
+      const pat = hot.find((p) => seg.includes(p.toLowerCase()));
+      if (pat) {
+        audit(auditDir, { tool: "Bash", input: digest(command), policy: layer.scope, verdict: HOT_VERDICT, rule: "hot_command:" + pat });
+        return decide(HOT_VERDICT, reasonHot("command matches hot pattern `" + pat + "`" + tag));
+      }
     }
   }
 
-  if (covered.length) {
-    audit(projectDir, { tool: "Bash", input: digest(command), verdict: "allow", rule: "standing_allow:" + covered[0] });
-    return decide("allow", "keel: covered by standing approval (" + covered[0] + ")");
+  if (covered) {
+    audit(auditDir, { tool: "Bash", input: digest(command), verdict: "allow", rule: "standing_allow:" + covered.allow });
+    return decide("allow", "keel: covered by standing approval (" + covered.allow + ")" + covered.tag);
   }
 
-  audit(projectDir, { tool: "Bash", input: digest(command), verdict: "allow", rule: "no_match" });
+  audit(auditDir, { tool: "Bash", input: digest(command), verdict: "allow", rule: "no_match" });
   return decide("allow", "keel: command not in hot set");
 }
 
@@ -230,12 +272,8 @@ function classifyPath(filePath, policy, projectDir, toolName) {
   // is exactly what stops being true the moment a subproject is involved.
   const abs = path.resolve(projectDir, filePath);
 
-  const nearDir = findPolicyDir(abs, projectDir);
-  const layers = [];
-  if (nearDir && nearDir !== path.resolve(projectDir)) {
-    layers.push({ dir: nearDir, policy: loadPolicy(nearDir), scope: "project" });
-  }
-  layers.push({ dir: projectDir, policy, scope: "session" });
+  const layers = buildLayers(path.dirname(abs), projectDir, policy);
+  const auditDir = layers[0].dir;
 
   for (const layer of layers) {
     const rel = toRel(abs, layer.dir);
@@ -243,31 +281,33 @@ function classifyPath(filePath, policy, projectDir, toolName) {
 
     for (const allow of layer.policy.standing_allow_paths) {
       if (globMatch(allow, rel)) {
-        audit(projectDir, { tool: toolName, input: rel, policy: layer.scope, verdict: "allow", rule: "standing_allow_path:" + allow });
+        audit(auditDir, { tool: toolName, input: rel, policy: layer.scope, verdict: "allow", rule: "standing_allow_path:" + allow });
         return decide("allow", "keel: path covered by standing approval (" + allow + ")" + tag);
       }
     }
 
     for (const pat of layer.policy.hot_paths) {
       if (globMatch(pat, rel)) {
-        audit(projectDir, { tool: toolName, input: rel, policy: layer.scope, verdict: HOT_VERDICT, rule: "hot_path:" + pat });
+        audit(auditDir, { tool: toolName, input: rel, policy: layer.scope, verdict: HOT_VERDICT, rule: "hot_path:" + pat });
         return decide(HOT_VERDICT, reasonHot("writes to hot path `" + rel + "` (matches `" + pat + "`)" + tag));
       }
     }
   }
 
-  audit(projectDir, { tool: toolName, input: toRel(abs, projectDir), verdict: "allow", rule: "no_match" });
+  audit(auditDir, { tool: toolName, input: toRel(abs, projectDir), verdict: "allow", rule: "no_match" });
   return decide("allow", "keel: path not in hot set");
 }
 
-// Nearest directory at or above the file that carries an AGENT_POLICY.md,
-// bounded by the session root. Returns null when the file sits outside the
-// session root entirely — walking further would let a write anywhere on disk
-// pick up an unrelated policy.
-function findPolicyDir(absPath, sessionRoot) {
+// Nearest directory at or above `startDir` that carries an AGENT_POLICY.md,
+// bounded by the session root. `startDir` is a file's parent for a path
+// target, or the live session cwd for a command/MCP call (SPEC §7.2) — both
+// are just directories to this function. Returns null when `startDir` sits
+// outside the session root entirely — walking further would let an action
+// anywhere on disk pick up an unrelated policy.
+function findPolicyDir(startDir, sessionRoot) {
   let dir;
   try {
-    dir = path.dirname(absPath);
+    dir = path.resolve(startDir);
   } catch {
     return null;
   }
@@ -283,26 +323,51 @@ function findPolicyDir(absPath, sessionRoot) {
   }
 }
 
-function classifyMcp(toolName, policy, projectDir) {
+// Nearest policy above `startDir`, plus the session-root policy as fallback —
+// SPEC §7.2 rules 2-4. Ordered nearest-first; the session layer is always
+// present, even when it IS the nearest (no separate project layer then).
+// Shared by all three classifiers so a command or MCP call resolves its
+// policy exactly the way a file write does.
+function buildLayers(startDir, projectDir, sessionPolicy) {
+  const root = path.resolve(projectDir);
+  const nearDir = findPolicyDir(startDir, root);
+  const layers = [];
+  if (nearDir && nearDir !== root) {
+    layers.push({ dir: nearDir, policy: loadPolicy(nearDir), scope: "project" });
+  }
+  layers.push({ dir: root, policy: sessionPolicy, scope: "session" });
+  return layers;
+}
+
+function classifyMcp(toolName, policy, projectDir, cwd) {
   const lower = toolName.toLowerCase();
+  // MCP calls carry no file target either. cwd is a weaker proxy here than for
+  // a shell command — most MCP tools have no filesystem locality of their own
+  // — but it still lets a subproject a session has `cd`'d into declare its own
+  // hot_mcp / standing_allow_mcp rather than being governed only by the root.
+  const layers = buildLayers(path.resolve(projectDir, cwd || projectDir), projectDir, policy);
+  const auditDir = layers[0].dir;
 
-  // The default list matches on substrings, so it over-catches by design
-  // (`delete_cache` reads as hot). `standing_allow_mcp` is how a project says
-  // "this specific tool is fine here" without losing the category.
-  for (const allow of policy.standing_allow_mcp) {
-    if (lower.includes(allow.toLowerCase())) {
-      audit(projectDir, { tool: toolName, verdict: "allow", rule: "standing_allow_mcp:" + allow });
-      return decide("allow", "keel: covered by standing approval (" + allow + ")");
+  for (const layer of layers) {
+    // The default list matches on substrings, so it over-catches by design
+    // (`delete_cache` reads as hot). `standing_allow_mcp` is how a project
+    // says "this specific tool is fine here" without losing the category.
+    for (const allow of layer.policy.standing_allow_mcp) {
+      if (lower.includes(allow.toLowerCase())) {
+        audit(auditDir, { tool: toolName, policy: layer.scope, verdict: "allow", rule: "standing_allow_mcp:" + allow });
+        return decide("allow", "keel: covered by standing approval (" + allow + ")");
+      }
+    }
+
+    const hot = [...DEFAULT_HOT_MCP, ...layer.policy.hot_mcp];
+    for (const sub of hot) {
+      if (lower.includes(sub.toLowerCase())) {
+        audit(auditDir, { tool: toolName, policy: layer.scope, verdict: HOT_VERDICT, rule: "hot_mcp:" + sub });
+        return decide(HOT_VERDICT, reasonHot("MCP tool `" + toolName + "` is outward/irreversible"));
+      }
     }
   }
-
-  for (const sub of [...DEFAULT_HOT_MCP, ...policy.hot_mcp]) {
-    if (lower.includes(sub.toLowerCase())) {
-      audit(projectDir, { tool: toolName, verdict: HOT_VERDICT, rule: "hot_mcp:" + sub });
-      return decide(HOT_VERDICT, reasonHot("MCP tool `" + toolName + "` is outward/irreversible"));
-    }
-  }
-  audit(projectDir, { tool: toolName, verdict: "allow", rule: "no_match" });
+  audit(auditDir, { tool: toolName, verdict: "allow", rule: "no_match" });
   return decide("allow", "keel: MCP tool not in hot set");
 }
 
@@ -371,12 +436,26 @@ function reasonHot(why) {
   );
 }
 
-function audit(projectDir, record) {
+// `dir` is the governing layer's directory (nearest resolved policy, or the
+// session root when none is nearer) — not always the session root. The audit
+// trail lands next to the policy that actually decided, not wherever the
+// session happened to open.
+//
+// `permission_mode` and whether it read as a closed channel are attached to
+// EVERY line, not just hot ones: the question "did the mode itself change
+// between two identical-looking calls" can only be answered by comparing
+// consecutive lines, including the allowed ones either side of a denied one.
+function audit(dir, record) {
   try {
-    const dir = path.join(projectDir, ".keel");
-    fs.mkdirSync(dir, { recursive: true });
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...record }) + "\n";
-    fs.appendFileSync(path.join(dir, "audit.jsonl"), line);
+    const keelDir = path.join(dir, ".keel");
+    fs.mkdirSync(keelDir, { recursive: true });
+    const line = JSON.stringify({
+      ts: new Date().toISOString(),
+      permission_mode: RAW_MODE,
+      channel_closed: CHANNEL_CLOSED,
+      ...record,
+    }) + "\n";
+    fs.appendFileSync(path.join(keelDir, "audit.jsonl"), line);
   } catch {
     // Logging must never block an action. Swallow.
   }

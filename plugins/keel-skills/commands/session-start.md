@@ -15,9 +15,16 @@ yet.
 ## 1. Rules
 
 The policy is already in context via the `SessionStart` hook. Don't re-read it.
-If it is *not* in context, read it now and say so — a missing injection means
-the hook isn't running, which also means the enforcement backstop probably
-isn't either.
+
+If it is *not* in context, first check for the two-line nudge instead ("Keel
+Skills is installed but this project has no `AGENT_POLICY.md`…"). If the nudge
+IS there, the hook ran fine — it just found no policy at the **session root**,
+which is the only place the injection hook looks. That can mean there truly
+isn't one, or that the governing policy lives in a subproject the injection
+hook doesn't search into (unlike the enforcement hook, which resolves the
+nearest policy above a file target). Only when **neither** the policy nor the
+nudge appears should you assume the hook isn't running, read the policy
+yourself, and say so.
 
 ## 2. State
 

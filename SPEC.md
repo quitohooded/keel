@@ -11,8 +11,9 @@
 > governing policy is now the nearest one above the file, with the session root
 > as the fallback, and a subproject may loosen a rule only by declaring a
 > standing allowance rather than by silence. Actions that carry no file target
-> (commands, MCP calls) still resolve at the session root, and §7.2 says so
-> instead of leaving it to be discovered.
+> (commands, MCP calls) now resolve the same way, using the session's live
+> working directory as the target — closing the residual half of the gap the
+> first cut of this rule left open, with two smaller limits stated below.
 >
 > **What 0.4 adds.** A closed approval channel (§6.2). 0.3 required an
 > *unattended* run to deny what it cannot get approved; 0.4 generalises that to
@@ -326,13 +327,36 @@ For an action with a **file target**, a conforming implementation:
 5. MUST NOT walk above the session root. A target outside it has no governing
    policy in scope, and searching upward would attach an unrelated one.
 
-**Known limit, and it is not small.** This applies to actions that *name* a
-file. A shell command and an MCP call carry no target path, so they are
-classified against the session-root policy alone. In a workspace of several
-projects, a command's hot patterns are therefore the outer project's — which is
-usually the safer direction, since the outer policy is the broader one, but it
-means a subproject cannot declare a command hot for itself. Implementations
-SHOULD say which of the two they do.
+**For an action with no file target** (a shell command, an MCP call), a
+conforming implementation SHOULD still narrow the policy by applying rules 1–5
+above with the session's **current working directory** standing in for the
+target: resolve it once against the session root, find the nearest
+`AGENT_POLICY.md` at or above it, fall back to the session-root policy for
+what the nearer one does not mention, and let a nearer policy override only
+through an explicit standing allowance. This is sound only on a host that
+tracks directory changes made mid-session (a `cd`, or equivalent) and reports
+the *current* directory on each action, rather than the directory the session
+opened in — an implementation that cannot make that guarantee MUST fall back
+to the session-root policy alone rather than resolve against a stale cwd.
+
+**Known limits, smaller than before but real.**
+
+- A `cd` performed *within the same command* (`cd sub && npm run build`) is
+  invisible to this resolution: the host reports the cwd as of the *previous*
+  action, not the directory this command is about to change into
+  mid-execution. The segment that ran the `cd` is still matched against
+  whatever policy governed at the start of the call.
+- An MCP call's cwd is a proxy, not a real target: most MCP tools have no
+  filesystem locality of their own, so this narrows the surface a subproject
+  can affect without being as precise a match as a file target is.
+- The session-root fallback (rule 3) means a subproject can still only
+  **narrow** what a command is classified against via an explicit standing
+  allowance — it can declare *more* patterns hot for itself (via `hot_commands`
+  read from its own policy once cwd resolves there), but it cannot make the
+  outer policy's own hot patterns stop applying just by existing.
+
+Implementations SHOULD say whether they resolve commands/MCP calls this way,
+by session-root alone, or not at all.
 
 ---
 
@@ -410,6 +434,18 @@ conforming implementation; a MAJOR bump may change required behavior.
   per-segment command-matching rule (§7.1, §8.1.5). A *reasoning* implementation
   conforming to 0.2 still conforms; an *enforcing* one must adopt §8.1.5, since
   whole-string matching is a bypass rather than a laxer setting.
+- **0.4 (draft)** generalises the closed-channel rule (§6.1) to any state where
+  an approval prompt will not reach a human, not just unattended runs (§6.2 —
+  a mode with prompts switched off is a closed channel too, not "no human
+  present"); and defines where the policy is read from for a session opened
+  above the project it's editing (§7.2) — nearest policy above a file target,
+  falling back to the session root, with an explicit standing allowance as the
+  only way a nearer policy loosens a broader one. §7.2 further extends that
+  resolution to actions with no file target (commands, MCP calls) via the
+  session's live cwd, on hosts that track directory changes mid-session. A
+  *reasoning* implementation conforming to 0.3 still conforms to 0.4's §6.2;
+  an *enforcing* one should adopt the mode-aware channel check and, where
+  feasible, cwd-based resolution for commands/MCP calls.
 
 Implementations SHOULD declare which spec version they target.
 

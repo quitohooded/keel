@@ -55,9 +55,23 @@ fs.writeFileSync(path.join(PROJ, "sub", "AGENT_POLICY.md"), [
   "standing_allow_paths:",
   '  - "scratch/**"',
   '  - "vendor/**"',
+  // Commands/MCP calls carry no file target, so they resolve from the live
+  // session cwd instead (SPEC §7.2). These two entries only mean anything if
+  // that resolution actually reads THIS file when cwd is inside `sub/`.
+  "hot_commands:",
+  '  - "deploy-sub"',
+  "standing_allow_commands:",
+  '  - "git commit"', // clears a DEFAULT_HOT_COMMANDS entry, scoped to sub/ only
+  "hot_mcp:",
+  '  - "sub_only_tool"',
+  "standing_allow_mcp:",
+  '  - "sub_safe_tool"',
   "```",
   "",
 ].join("\n"));
+
+const SUB = path.join(PROJ, "sub");
+const SUB_DEEP = path.join(PROJ, "sub", "deeper", "still"); // no policy of its own
 
 // Build a hermetic child env: strip any ambient CI / KEEL_NONINTERACTIVE (GitHub
 // Actions sets CI=true, which would otherwise force every `ask` case to `deny`),
@@ -179,6 +193,41 @@ const cases = [
   // --- MCP refinement from the policy.
   ["mcp hot from policy", { tool_name: "mcp__notion__notion-update-page", tool_input: {} }, {}, "ask"],
   ["mcp standing allow beats default", { tool_name: "mcp__notes__delete_draft", tool_input: {} }, {}, "allow"],
+
+  // --- Commands and MCP calls carry no file target, so they resolve from the
+  // live session cwd instead (SPEC §7.2, closed the residual half of gap 3).
+  // Same fixture as the nested-path cases above: `sub/AGENT_POLICY.md`
+  // declares hot_commands: ["deploy-sub"], and its own git-commit standing
+  // allowance, plus hot_mcp/standing_allow_mcp entries the root never sees.
+
+  // A pattern the SUBPROJECT declares hot is invisible at the session root...
+  ["command hot only at session root cwd is invisible there",
+    { tool_name: "Bash", tool_input: { command: "deploy-sub now" }, cwd: PROJ }, {}, "allow"],
+  // ...but fires when the session's live cwd is inside that subproject.
+  ["command hot in nested cwd",
+    { tool_name: "Bash", tool_input: { command: "deploy-sub now" }, cwd: SUB }, {}, "ask"],
+  // And still fires from a directory deeper than the subproject, with no
+  // policy of its own — findPolicyDir must walk up to `sub/`.
+  ["command hot in cwd nested below the subproject",
+    { tool_name: "Bash", tool_input: { command: "deploy-sub now" }, cwd: SUB_DEEP }, {}, "ask"],
+
+  // `git commit` is a DEFAULT_HOT_COMMANDS entry, hot everywhere by default...
+  ["git commit hot at session root cwd",
+    { tool_name: "Bash", tool_input: { command: "git commit -m x" }, cwd: PROJ }, {}, "ask"],
+  // ...but sub/ declared its own standing allowance for it, scoped to itself.
+  // Only a nearer policy's OWN explicit allowance can clear a default this way
+  // (§7.2 rule 4) — the root never granted this, sub/ did, for sub/ only.
+  ["nested standing allow clears a default hot command, scoped to that cwd",
+    { tool_name: "Bash", tool_input: { command: "git commit -m x" }, cwd: SUB }, {}, "allow"],
+
+  // MCP: same shape. A pattern only the subproject's policy names...
+  ["mcp hot only in nested cwd",
+    { tool_name: "mcp__x__sub_only_tool", tool_input: {}, cwd: SUB }, {}, "ask"],
+  ["mcp hot pattern invisible at session root cwd",
+    { tool_name: "mcp__x__sub_only_tool", tool_input: {}, cwd: PROJ }, {}, "allow"],
+  // A subproject-only standing allowance clears its own hot_mcp entry...
+  ["mcp standing allow scoped to nested cwd",
+    { tool_name: "mcp__x__sub_safe_tool", tool_input: {}, cwd: SUB }, {}, "allow"],
 ];
 
 let failed = 0;
@@ -195,7 +244,9 @@ for (const [name, input, env, expected] of cases) {
       // could be written, run, and pass against the old behaviour, because the
       // field never reached the hook. A bank that cannot express an input
       // cannot verify anything about it.
-      got = run({ ...input, cwd: PROJ }, env);
+      // Default cwd is the session root; a case that sets its own `cwd` (to
+      // exercise nested-cwd resolution) must win over that default.
+      got = run({ cwd: PROJ, ...input }, env);
     }
   } catch (e) {
     got = "ERROR:" + e.message;
