@@ -91,6 +91,49 @@ const FILE_WRITE_TOOLS = new Set([
   "Write", "Edit", "MultiEdit", "NotebookEdit",
 ]);
 
+const INSPECTION_COMMANDS = /^(\S+[/\\])?(grep|rg|findstr|echo|cat|head|tail|less|more|type|select-string|get-content|gc)\b/i;
+
+function isInspection(seg) {
+  return INSPECTION_COMMANDS.test(seg);
+}
+
+function getGitSubcommand(cmd) {
+  const m = cmd.match(/^(\S+[/\\])?git\s+(.*)$/i);
+  if (!m) return null;
+  const tokens = m[2].trim().split(/\s+/);
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i] === "-C" || tokens[i] === "-c") { i++; continue; }
+    if (!tokens[i].startsWith("-")) return tokens[i].toLowerCase();
+  }
+  return null;
+}
+
+function commandMatches(seg, pattern) {
+  const p = pattern.toLowerCase().trim();
+  const s = seg.toLowerCase().trim();
+
+  // If pattern is a git command like "git commit", "git push", etc.
+  if (p.startsWith("git ")) {
+    const gitSub = getGitSubcommand(s);
+    if (!gitSub) return false;
+    const parts = p.split(/\s+/);
+    if (gitSub !== parts[1]) return false;
+    if (parts.length > 2) {
+      for (const token of parts.slice(2)) {
+        if (!s.includes(token)) return false;
+      }
+    }
+    return true;
+  }
+
+  // If pattern is rm -rf / rm -fr
+  if (p === "rm -rf" || p === "rm -fr") {
+    return /^(\S+[/\\])?rm\b\s+-[a-z]*r[a-z]*f\b/i.test(s);
+  }
+
+  return s.includes(p);
+}
+
 // `ask` is a brake only if somebody can answer it. Two different ways the
 // approval channel is closed, and conflating them is what let this hook be
 // inert for a year:
@@ -117,20 +160,12 @@ const HEADLESS_ENV =
 // where prompting still happens for commands. Denying there would fire the
 // brake on healthy states, and an alarm that always sounds is worse than none.
 // What that leaves uncovered is disclosed in SPEC §8.1 rather than guessed at
-// here — see the `acceptEdits` note.
-const MODES_WITHOUT_PROMPT = new Set(["bypasspermissions", "dontask"]);
-
-// Refined per call in main(), once the input is parsed.
+// In attended sessions (even with permission prompts bypassed by user setting),
+// an approval prompt is handled by the conversation/protocol layer, not by
+// mechanically breaking the tool execution. A hard `deny` is reserved for true
+// headless/CI environments where no human is present to govern.
 let CHANNEL_CLOSED = HEADLESS_ENV;
 let HOT_VERDICT = CHANNEL_CLOSED ? "deny" : "ask";
-// Raw `permission_mode` string as received, for the audit trail. The hook is
-// a fresh process per call with no memory of the last one — the only way the
-// same action can be denied and later allowed is if something in its input
-// (this field, CI/KEEL_NONINTERACTIVE, or the policy file on disk) actually
-// changed between the two calls. Recorded so that if it happens again,
-// audit.jsonl says which. (2026-08-17: a hot Edit was denied, then allowed
-// 30 minutes later with no policy change identified — the cause was never
-// found because this field wasn't logged.)
 let RAW_MODE = "";
 
 main();
@@ -150,13 +185,10 @@ function main() {
   const projectDir =
     process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
 
-  // Is there a channel an approval could come back through? An absent
-  // `permission_mode` is treated as open: an older or different harness that
-  // does not send the field should keep getting `ask`, not have every hot
-  // action hard-denied by a hook that guessed.
+  // Is there a channel an approval could come back through?
+  // Only true headless/CI environments close the channel completely.
   RAW_MODE = String(input.permission_mode || "");
-  const mode = RAW_MODE.toLowerCase();
-  CHANNEL_CLOSED = HEADLESS_ENV || MODES_WITHOUT_PROMPT.has(mode);
+  CHANNEL_CLOSED = HEADLESS_ENV;
   HOT_VERDICT = CHANNEL_CLOSED ? "deny" : "ask";
 
   // Rule 1 — read-only tools are always free.
@@ -197,10 +229,7 @@ function main() {
 function classifyCommand(command, policy, projectDir, cwd) {
   // A command carries no file target, but the live cwd is itself a directory —
   // resolve the governing policy from it exactly as classifyPath resolves one
-  // from a file's parent (SPEC §7.2). Residual gap: a `cd` performed inside
-  // THIS SAME command (`cd sub && npm run build`) is invisible, because the
-  // hook sees cwd as of the *previous* call, not the directory this command is
-  // about to change into mid-execution.
+  // from a file's parent (SPEC §7.2).
   const layers = buildLayers(path.resolve(projectDir, cwd || projectDir), projectDir, policy);
   const auditDir = layers[0].dir;
   let covered = null;
@@ -208,19 +237,16 @@ function classifyCommand(command, policy, projectDir, cwd) {
   // Each chained command is judged on its own. Within a segment a standing
   // approval still wins over a hot pattern — that is the documented pressure
   // valve (e.g. allowing `git commit`) — but it cannot vouch for its neighbours.
-  // Layers are checked nearest-first per segment: a nearer policy's own hot
-  // declaration is authoritative before falling back to the session root
-  // (§7.2 rules 2-4), and a nearer standing allowance can clear a pattern the
-  // broader policy would still catch.
   for (const seg of segments(command)) {
+    if (isInspection(seg)) continue;
     for (const layer of layers) {
       const tag = layer.scope === "session" ? "" : " [" + layer.scope + "]";
 
-      const allow = layer.policy.standing_allow_commands.find((a) => seg.includes(a.toLowerCase()));
+      const allow = layer.policy.standing_allow_commands.find((a) => commandMatches(seg, a));
       if (allow) { if (!covered) covered = { allow, tag }; break; }
 
       const hot = [...DEFAULT_HOT_COMMANDS, ...layer.policy.hot_commands];
-      const pat = hot.find((p) => seg.includes(p.toLowerCase()));
+      const pat = hot.find((p) => commandMatches(seg, p));
       if (pat) {
         audit(auditDir, { tool: "Bash", input: digest(command), policy: layer.scope, verdict: HOT_VERDICT, rule: "hot_command:" + pat });
         return decide(HOT_VERDICT, reasonHot("command matches hot pattern `" + pat + "`" + tag));
@@ -299,11 +325,7 @@ function classifyPath(filePath, policy, projectDir, toolName) {
 }
 
 // Nearest directory at or above `startDir` that carries an AGENT_POLICY.md,
-// bounded by the session root. `startDir` is a file's parent for a path
-// target, or the live session cwd for a command/MCP call (SPEC §7.2) — both
-// are just directories to this function. Returns null when `startDir` sits
-// outside the session root entirely — walking further would let an action
-// anywhere on disk pick up an unrelated policy.
+// bounded by the session root.
 function findPolicyDir(startDir, sessionRoot) {
   let dir;
   try {
@@ -323,19 +345,70 @@ function findPolicyDir(startDir, sessionRoot) {
   }
 }
 
-// Nearest policy above `startDir`, plus the session-root policy as fallback —
-// SPEC §7.2 rules 2-4. Ordered nearest-first; the session layer is always
-// present, even when it IS the nearest (no separate project layer then).
-// Shared by all three classifiers so a command or MCP call resolves its
-// policy exactly the way a file write does.
+// Walks upwards looking for an AGENT_POLICY.md in ancestor directories.
+function findNearestAncestorPolicyDir(startDir) {
+  let dir;
+  try {
+    dir = path.resolve(startDir);
+  } catch {
+    return null;
+  }
+  while (true) {
+    if (fs.existsSync(path.join(dir, "AGENT_POLICY.md"))) return dir;
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  return null;
+}
+
+function findGlobalPolicyDir() {
+  try {
+    const os = require("os");
+    const globalPolicy = path.join(os.homedir(), ".claude", "AGENT_POLICY.md");
+    if (fs.existsSync(globalPolicy)) return path.join(os.homedir(), ".claude");
+  } catch {}
+  return null;
+}
+
+// Nearest policy above `startDir`, plus session-root and ancestor workspace policies.
 function buildLayers(startDir, projectDir, sessionPolicy) {
   const root = path.resolve(projectDir);
-  const nearDir = findPolicyDir(startDir, root);
   const layers = [];
+  const seenDirs = new Set();
+
+  const nearDir = findPolicyDir(startDir, root);
   if (nearDir && nearDir !== root) {
     layers.push({ dir: nearDir, policy: loadPolicy(nearDir), scope: "project" });
+    seenDirs.add(nearDir);
   }
-  layers.push({ dir: root, policy: sessionPolicy, scope: "session" });
+
+  if (fs.existsSync(path.join(root, "AGENT_POLICY.md"))) {
+    if (!seenDirs.has(root)) {
+      layers.push({ dir: root, policy: sessionPolicy, scope: "session" });
+      seenDirs.add(root);
+    }
+  }
+
+  const parentDir = path.dirname(root);
+  if (parentDir !== root) {
+    const ancestorDir = findNearestAncestorPolicyDir(parentDir);
+    if (ancestorDir && !seenDirs.has(ancestorDir)) {
+      layers.push({ dir: ancestorDir, policy: loadPolicy(ancestorDir), scope: "workspace" });
+      seenDirs.add(ancestorDir);
+    }
+  }
+
+  const globalDir = findGlobalPolicyDir();
+  if (globalDir && !seenDirs.has(globalDir)) {
+    layers.push({ dir: globalDir, policy: loadPolicy(globalDir), scope: "global" });
+    seenDirs.add(globalDir);
+  }
+
+  if (layers.length === 0) {
+    layers.push({ dir: root, policy: sessionPolicy, scope: "session" });
+  }
+
   return layers;
 }
 

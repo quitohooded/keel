@@ -28,9 +28,9 @@ lives — belong in a per-project **`AGENT_POLICY.md`** at the project root.
 ## Step 0 — Load the project policy
 
 Before applying this to real work, check for an `AGENT_POLICY.md` in the project
-root (or wherever the user points you). When this plugin's `SessionStart` hook is
-active, an existing `AGENT_POLICY.md` is already in context — use that and don't
-re-read it.
+root, any parent workspace directory, or `~/.claude/` (or wherever the user
+points you). When this plugin's `SessionStart` hook is active, an existing
+`AGENT_POLICY.md` is already in context — use that and don't re-read it.
 
 - **If it exists:** read it. It defines this project's risky areas, its
   source-of-truth files, and any exceptions. Treat it as the final word on the

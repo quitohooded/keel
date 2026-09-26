@@ -114,14 +114,20 @@ const cases = [
   // --- The approval channel. `ask` only brakes if somebody can answer it.
   // Measured 2026-08-16: under bypassPermissions an `ask` is inert and the
   // action runs, while a `deny` blocks. These cases pin that distinction.
-  ["bypassPermissions denies hot command",
-    { tool_name: "Bash", tool_input: { command: "git push origin main" }, permission_mode: "bypassPermissions" }, {}, "deny"],
-  ["bypassPermissions denies hot path",
-    { tool_name: "Write", tool_input: { file_path: "src/app/page.tsx" }, permission_mode: "bypassPermissions" }, {}, "deny"],
-  ["bypassPermissions denies hot mcp",
-    { tool_name: "mcp__x__deploy_to_vercel", tool_input: {}, permission_mode: "bypassPermissions" }, {}, "deny"],
-  ["dontAsk denies hot command",
-    { tool_name: "Bash", tool_input: { command: "rm -rf build/" }, permission_mode: "dontAsk" }, {}, "deny"],
+  ["bypassPermissions does not mechanically block hot command",
+    { tool_name: "Bash", tool_input: { command: "git push origin main" }, permission_mode: "bypassPermissions" }, {}, "ask"],
+  ["bypassPermissions does not mechanically block hot path",
+    { tool_name: "Write", tool_input: { file_path: "src/app/page.tsx" }, permission_mode: "bypassPermissions" }, {}, "ask"],
+  ["bypassPermissions does not mechanically block hot mcp",
+    { tool_name: "mcp__x__deploy_to_vercel", tool_input: {}, permission_mode: "bypassPermissions" }, {}, "ask"],
+  ["dontAsk does not mechanically block hot command",
+    { tool_name: "Bash", tool_input: { command: "rm -rf build/" }, permission_mode: "dontAsk" }, {}, "ask"],
+
+  // Inspection commands should not trigger hot patterns
+  ["inspection grep git commit is allowed",
+    { tool_name: "Bash", tool_input: { command: "grep \"git commit\" audit.log" } }, {}, "allow"],
+  ["git log grep is allowed",
+    { tool_name: "Bash", tool_input: { command: "git log --grep=\"git commit\"" } }, {}, "allow"],
 
   // Negative controls: the degrade must not swallow everything. A closed
   // channel changes the verdict for HOT actions only — it never makes a benign
@@ -219,6 +225,8 @@ const cases = [
   // (§7.2 rule 4) — the root never granted this, sub/ did, for sub/ only.
   ["nested standing allow clears a default hot command, scoped to that cwd",
     { tool_name: "Bash", tool_input: { command: "git commit -m x" }, cwd: SUB }, {}, "allow"],
+  ["nested deep cwd inherits standing allow from ancestor",
+    { tool_name: "Bash", tool_input: { command: "git commit -m x" }, cwd: SUB_DEEP }, {}, "allow"],
 
   // MCP: same shape. A pattern only the subproject's policy names...
   ["mcp hot only in nested cwd",

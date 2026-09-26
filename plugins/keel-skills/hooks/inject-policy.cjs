@@ -14,10 +14,33 @@
 const fs = require("fs");
 const path = require("path");
 
+function findPolicy(startDir) {
+  let dir;
+  try { dir = path.resolve(startDir); } catch { return null; }
+  while (true) {
+    const candidate = path.join(dir, "AGENT_POLICY.md");
+    if (fs.existsSync(candidate)) return candidate;
+    const up = path.dirname(dir);
+    if (up === dir) break;
+    dir = up;
+  }
+  try {
+    const os = require("os");
+    const globalPath = path.join(os.homedir(), ".claude", "AGENT_POLICY.md");
+    if (fs.existsSync(globalPath)) return globalPath;
+  } catch {}
+  return null;
+}
+
 const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
-const policyPath = path.join(projectDir, "AGENT_POLICY.md");
+const policyPath = findPolicy(projectDir);
 
 let content;
+if (!policyPath) {
+  nudge();
+  process.exit(0);
+}
+
 try {
   content = fs.readFileSync(policyPath, "utf8");
 } catch {

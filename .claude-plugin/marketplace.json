@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "Keel Skills — disciplined operations for Claude agents. A portable governance framework: a goal/method/green-light permission model, cost-aware delegation, and file-grounded context discipline.",
-    "version": "0.7.0"
+    "version": "0.7.1"
   },
   "plugins": [
     {

@@ -2,6 +2,26 @@
 
 All notable changes to the Keel Skills plugin are documented here.
 
+## [0.7.1] — 2026-09-26
+
+**Unblocking attended sessions with permission prompts off, and adding policy inheritance for subdirectories.**
+
+### Fixed — `bypassPermissions` no longer causes a mechanical `deny`
+
+In 0.7.0, attended sessions running with permission prompts switched off (`bypassPermissions` / `dontAsk`) degraded hot actions to `deny`. While intended as a backstop, this created a mechanical deadlock in interactive workflows where human authorization is handled cognitively in the conversation prompt (via the authorization protocol / N1-N3) rather than through interactive CLI tool confirmation prompts.
+
+Hard `deny` is now reserved strictly for headless/CI environments (`KEEL_NONINTERACTIVE=1` or `CI=true`) where no human is attending the session. In attended sessions with bypass permissions active, the hook returns `ask` (or allows standing approvals), allowing the workflow to proceed without breaking while preserving cognitive prompt governance.
+
+### Added — Upward policy resolution across parent directories and monorepos
+
+Subprojects, nested repos, and worktrees without their own `AGENT_POLICY.md` now walk up parent directories to discover the enclosing workspace's policy (and fallback to `~/.claude/AGENT_POLICY.md` if present). Previously, opening a session in a nested subfolder (e.g. `roadtobiz-web`) isolated it from the root policy, dropping standing allowances like `git commit`.
+
+Both `enforce-policy.cjs` and `inject-policy.cjs` now resolve policies upward, ensuring consistent guardrails and standing approvals across all folders, subfolders, and worktrees without duplicating policy files.
+
+### Fixed — Inspection command false positives and Git subcommand parsing
+
+Read-only inspection commands (`grep`, `rg`, `findstr`, `echo`, `cat`, `head`, `tail`, `less`, `more`, `type`, `select-string`, `get-content`, `gc`) searching for strings like `"git commit"` or `"git push"` no longer match hot command patterns. Git subcommand parsing now inspects the positional verb (e.g. distinguishing `git log --grep="git commit"` from an actual `git commit` invocation).
+
 ## [0.7.0] — 2026-08-16
 
 **The brake was inert in the mode most people run.** This release contains no

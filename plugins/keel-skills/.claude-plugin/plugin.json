@@ -1,6 +1,6 @@
 {
   "name": "keel-skills",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Disciplined operations for Claude agents: a goal/method/green-light permission model (only a green light means go), cost-aware model delegation, and file-grounded context discipline. Configured per project via an AGENT_POLICY.md you control.",
   "author": {
     "name": "Esteban Aguilar"
