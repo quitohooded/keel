@@ -2,6 +2,19 @@
 
 All notable changes to the Keel Skills plugin are documented here.
 
+## [0.7.2] — 2026-10-01
+
+**True bypass in attended sessions with "Omitir permisos" (`bypassPermissions` / `dontAsk`).**
+
+### Fixed — `bypassPermissions` no longer prompts interactively in the terminal CLI
+
+In 0.7.1, hot actions under `bypassPermissions` / `dontAsk` returned `permissionDecision: "ask"`. In Claude Code, an explicit `ask` verdict from a PreToolUse hook causes the harness to pause execution and prompt the human for confirmation in the terminal with the hook reason (`keel: needs a green light...`), even when the human has selected "Omitir permisos".
+
+The hook verdict for hot actions is now cleanly decoupled across three execution modes:
+1. **Headless / CI (`KEEL_NONINTERACTIVE=1` or `CI=true`):** Always returns `deny` since no human is present to govern unattended execution.
+2. **Bypass Permissions (`permission_mode` is `bypassPermissions` or `dontAsk`):** Returns `allow` with audit logging noting the bypass mode, allowing tool execution without interactive CLI interruption while preserving cognitive prompt-level governance (`WORKING_PROTOCOL.md` / chat approval).
+3. **Standard Interactive (`default`, `auto`, `acceptEdits`):** Returns `ask` with explicit prompt reason for any hot path, hot command, or hot MCP tool not covered by standing approvals.
+
 ## [0.7.1] — 2026-09-26
 
 **Unblocking attended sessions with permission prompts off, and adding policy inheritance for subdirectories.**

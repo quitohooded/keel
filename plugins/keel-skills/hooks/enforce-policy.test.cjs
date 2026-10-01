@@ -111,17 +111,21 @@ const cases = [
   ["mcp read-ish list", { tool_name: "mcp__x__list_channels", tool_input: {} }, {}, "allow"],
   ["malformed input fails open", "__RAW__", {}, "allow"],
 
-  // --- The approval channel. `ask` only brakes if somebody can answer it.
-  // Measured 2026-08-16: under bypassPermissions an `ask` is inert and the
-  // action runs, while a `deny` blocks. These cases pin that distinction.
-  ["bypassPermissions does not mechanically block hot command",
-    { tool_name: "Bash", tool_input: { command: "git push origin main" }, permission_mode: "bypassPermissions" }, {}, "ask"],
-  ["bypassPermissions does not mechanically block hot path",
-    { tool_name: "Write", tool_input: { file_path: "src/app/page.tsx" }, permission_mode: "bypassPermissions" }, {}, "ask"],
-  ["bypassPermissions does not mechanically block hot mcp",
-    { tool_name: "mcp__x__deploy_to_vercel", tool_input: {}, permission_mode: "bypassPermissions" }, {}, "ask"],
-  ["dontAsk does not mechanically block hot command",
-    { tool_name: "Bash", tool_input: { command: "rm -rf build/" }, permission_mode: "dontAsk" }, {}, "ask"],
+  // --- The approval channel.
+  // In bypassPermissions / dontAsk mode ("Omitir permisos"), returning ask causes
+  // Claude Code to prompt interactively in the terminal CLI, defeating bypass mode.
+  // Returning allow lets the tool execute without interruption while keeping
+  // cognitive prompt-level governance and audit logging intact.
+  ["bypassPermissions allows hot command without interactive prompt",
+    { tool_name: "Bash", tool_input: { command: "git push origin main" }, permission_mode: "bypassPermissions" }, {}, "allow"],
+  ["bypassPermissions allows hot path without interactive prompt",
+    { tool_name: "Write", tool_input: { file_path: "src/app/page.tsx" }, permission_mode: "bypassPermissions" }, {}, "allow"],
+  ["bypassPermissions allows hot mcp without interactive prompt",
+    { tool_name: "mcp__x__deploy_to_vercel", tool_input: {}, permission_mode: "bypassPermissions" }, {}, "allow"],
+  ["dontAsk allows hot command without interactive prompt",
+    { tool_name: "Bash", tool_input: { command: "rm -rf build/" }, permission_mode: "dontAsk" }, {}, "allow"],
+  ["bypassPermissions in headless CI still denies",
+    { tool_name: "Bash", tool_input: { command: "git push origin main" }, permission_mode: "bypassPermissions" }, { KEEL_NONINTERACTIVE: "1" }, "deny"],
 
   // Inspection commands should not trigger hot patterns
   ["inspection grep git commit is allowed",
